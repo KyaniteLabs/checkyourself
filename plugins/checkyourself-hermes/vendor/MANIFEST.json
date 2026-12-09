@@ -22,7 +22,7 @@
     "checkyourself/tools/checkyourself/receipts.py": "1ac827e340355e3102082de3d60a15e613ba394ec0943dc5d02b871a5bf64c18",
     "checkyourself/tools/checkyourself/report.py": "7e097abd28d197a27fc99db80d45ac1f5924b02e78db2318c5b24dd45b0674ad",
     "checkyourself/tools/checkyourself/scan.py": "2418c31938386dcc500ff5c9444540d044cdf1485854ad48266ae7f9f44ed601",
-    "checkyourself/tools/checkyourself/scanning.py": "77d8d4e113385052423b194f2abd579de538e33490aea80ac63e7752c0d49db7",
+    "checkyourself/tools/checkyourself/scanning.py": "b1f94f30cbf7aa46430f38fb24e84593c24be450453800c92ace14eadaa679f5",
     "checkyourself/tools/checkyourself/scoring.py": "63dc2612c9c3e905dc552ddf003b90284b0d4a299fec6c96f8825287f55874f3",
     "checkyourself/tools/checkyourself/states.py": "173e5bf749b6663a5bc504278a2e8dfc9b82f172ef77d863c38dfa5367fac090",
     "checkyourself/tools/checkyourself/util.py": "8a22a1f33d3b85b790c1ec332c8a1a33a952b2805166cdd5c6e5c6ace0df617d",
