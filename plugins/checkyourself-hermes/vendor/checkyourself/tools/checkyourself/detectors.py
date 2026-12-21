@@ -71,14 +71,75 @@ SOURCEMAP_CONFIG_NAMES = {
     "webpack.config.ts",
 }
 
+# Placeholder vocabulary that real keys never carry (GH #75). Marker words are
+# matched case-insensitively anywhere in the credential-shaped value.
+_SYNTHETIC_CREDENTIAL_MARKER_RE = re.compile(
+    r"(?i)(?:test|exampl|sample|dummy|fake|placehold|redact|changeme|change_me|notreal|not_real|abcdef|123456|654321|xxxx|aaaa|0000)"
+)
+_REPEATED_CHARACTER_RUN_RE = re.compile(r"(.)\1{3,}")
+_SEQUENTIAL_RUN_LENGTH = 6
+
+
+def has_sequential_run(value: str, length: int = _SEQUENTIAL_RUN_LENGTH) -> bool:
+    """True when `value` holds `length` consecutive alphanumerics stepping by +1 or -1."""
+    for start in range(0, len(value) - length + 1):
+        first = value[start]
+        if not first.isalnum():
+            continue
+        step = ord(value[start + 1]) - ord(first)
+        if step not in (1, -1):
+            continue
+        if all(
+            value[i].isalnum() and ord(value[i + 1]) - ord(value[i]) == step for i in range(start, start + length - 1)
+        ):
+            return True
+    return False
+
+
+def has_periodic_run(value: str, repeats: int = 4) -> bool:
+    """True when a 2- or 3-character unit repeats `repeats` times in a row (abababab, abcabcabc)."""
+    for period in (2, 3):
+        span = period * repeats
+        for start in range(0, len(value) - span + 1):
+            unit = value[start : start + period]
+            if value[start : start + span] == unit * repeats:
+                return True
+    return False
+
+
+def synthetic_credential_reason(value: str) -> Optional[str]:
+    """Explain why a credential-shaped value reads as a hand-written placeholder, else None.
+
+    Real keys are random. Fixtures carry marker words (test, example, dummy), repeated,
+    periodic or low-diversity characters, or keyboard and documentation sequences such as
+    1234567890. Callers apply this only in test, fixture and example paths, so a
+    real-looking key stays a P0 wherever it sits and even a synthetic one stays a P0 in
+    production code.
+    """
+    if not value:
+        return "empty credential fixture"
+    if _SYNTHETIC_CREDENTIAL_MARKER_RE.search(value):
+        return "credential fixture carries a test, example or placeholder marker"
+    if (
+        _REPEATED_CHARACTER_RUN_RE.search(value)
+        or len(set(value)) <= max(4, len(value) // 4)
+        or has_periodic_run(value)
+    ):
+        return "credential fixture is a repeated or low-diversity placeholder"
+    if has_sequential_run(value):
+        return "credential fixture contains a sequential run"
+    return None
+
 
 def scan_file_contents(root: Path, files: List[Path], scan_limits: Optional[dict] = None) -> Dict[str, Any]:
     """Single content pass over every scannable file, feeding all detectors.
 
     High-confidence secrets are scanned everywhere, including tests and docs,
-    because real credentials get committed in both. Low-confidence secret
-    assignments and heuristic sink matches record context suppression reasons
-    for docs/tests/audits and detector or explicitly guarded eval text.
+    because real credentials get committed in both; in test, fixture and example
+    paths a value that reads as a hand-written placeholder is recorded as review
+    context instead of a P0 (GH #75). Low-confidence secret assignments and
+    heuristic sink matches record context suppression reasons for docs/tests/audits
+    and detector or explicitly guarded eval text.
     """
     results: Dict[str, List[str]] = {
         "env_files": [],
@@ -146,17 +207,28 @@ def scan_file_contents(root: Path, files: List[Path], scan_limits: Optional[dict
         lines = text.splitlines()
         for line_no, line in enumerate(lines, start=1):
             stripped = line.strip()
-            if any(r.search(line) for r in SECRET_SHAPE_RES):
-                results["suspicious_high"].append(
-                    secret_evidence(
-                        rp,
-                        line_no,
-                        "high-confidence credential shape",
-                        "credential_shape",
-                        "high",
-                        line,
+            shape_values = [m.group(0) for r in SECRET_SHAPE_RES for m in r.finditer(line)]
+            if shape_values:
+                placeholder = None
+                if in_test_path:
+                    reasons = [synthetic_credential_reason(value) for value in shape_values]
+                    if all(reasons):
+                        placeholder = reasons[0]
+                if placeholder:
+                    suppress_context(
+                        rp, line_no, "credential_shape", f"{placeholder} in a test/fixture path; review context"
                     )
-                )
+                else:
+                    results["suspicious_high"].append(
+                        secret_evidence(
+                            rp,
+                            line_no,
+                            "high-confidence credential shape",
+                            "credential_shape",
+                            "high",
+                            line,
+                        )
+                    )
             else:
                 value_match = SECRET_VALUE_RE.search(line)
                 if (

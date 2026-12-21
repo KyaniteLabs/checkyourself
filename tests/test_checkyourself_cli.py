@@ -1995,10 +1995,11 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
             project = Path(tmp)
             tests_dir = project / "tests"
             tests_dir.mkdir()
-            # A real credential shape in a test file must still surface.
-            # Built by concatenation so the committed test source never
-            # contains a credential-shaped literal (keeps gitleaks clean).
-            aws_shape = "AKIA" + "1234567890ABCDEF"
+            # A realistic credential shape in a test file must still surface; synthetic
+            # placeholders in test paths are review context instead (GH #75, see
+            # tests/test_secret_fixture_suppression.py). Built by concatenation so the
+            # committed test source never contains a credential-shaped literal.
+            aws_shape = "AKIA" + "Q7M2ZX9BLP4RT8WD"
             (tests_dir / "test_thing.py").write_text(f"KEY = '{aws_shape}'\nDEBUG = True\n", encoding="utf-8")
             result = self.run_cli("scan", str(project), "--format", "json", "--no-write")
         self.assertEqual(result.returncode, 0, result.stderr)
