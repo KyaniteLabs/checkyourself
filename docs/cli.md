@@ -35,16 +35,16 @@ python3 tools/checkyourself.py describe --format json
 | Command | Purpose |
 | --- | --- |
 | `describe` | Emits the full machine-readable capability manifest. |
-| `scan` | Detects stack signals and deterministic local findings. |
+| `scan` | Detects stack signals and deterministic local findings. Accepts the project as a positional path or `--root`. |
 | `diagnostic` | Alias for `scan`, kept so docs and agents can use the natural workflow word. |
 | `scan --deep` | Adds slower validation checks for detected surfaces, including mutable GitHub Actions and dependency-update coverage. |
-| `coverage --emit` | Writes the 20-surface coverage skeleton for an agent to fill. Use `--format json` for stdout. |
+| `coverage --emit` | Writes the 20-surface coverage skeleton for an agent to fill. Use `--format json` for stdout, `--root` to name the project root. |
 | `coverage --check FILE` | Checks a filled coverage artifact for completeness. |
-| `challenge [--surface S]` | Executes a committed per-surface command, captures all output, and mints an `EXECUTED` receipt. |
+| `challenge [--surface S] [--no-write]` | Executes a committed per-surface command, captures all output, and mints an `EXECUTED` receipt; surfaces without a command are `UNCONFIGURED`, and `--no-write` writes nothing inside the project. |
 | `receipt` | Issues one verifier-hashed receipt whose subject digest is bound to one coverage surface, source revision, command, claim, and observed result. |
-| `score --findings FILE [--coverage FILE] [--claim TEXT]` | Computes the bounded evidence score or a low-confidence estimate; optionally records an accepted completion claim. |
-| `backlog --findings FILE` | Ranks the complete remediation backlog and emits a `highest_severity_batch`; it does not analyze safety. |
-| `next --findings FILE` | Returns the next unresolved `highest_severity_batch`; it does not analyze safety. |
+| `score --findings FILE [--coverage FILE] [--claim TEXT] [--out FILE]` | Computes the bounded evidence score or a low-confidence estimate; optionally records an accepted completion claim. |
+| `backlog --findings FILE [--out FILE]` | Ranks the complete remediation backlog and emits a `highest_severity_batch`; it does not analyze safety. |
+| `next --findings FILE [--out FILE]` | Returns the next unresolved `highest_severity_batch`; it does not analyze safety. |
 | `diff --old FILE --new FILE` | Compares two findings artifacts and reports added, resolved, and regressed findings. |
 | `validate --kind KIND FILE` | Validates JSON against bundled schema contracts. |
 | `resolve --id ID --reason TEXT` | Records a durable reviewed `not-applicable` disposition in project config. |
@@ -148,6 +148,27 @@ skipped symlinks and unreadable files are reported in `scan_limits`. Large
 projects are scanned up to `--max-files` (default 6000); when that cap is hit,
 `scan_limits.truncated` is `true` and the count of skipped files is disclosed so
 a partial scan is never mistaken for a clean one.
+
+`scan_limits.incomplete` is `true` only when content the scan should have read
+may be missing: truncation, symlinks pointing outside the tree or into ignored
+directories, symlinked directories, oversized or truncated text and config files,
+and unreadable files. Two reported categories never set it: in-repo symlinks whose
+target is scanned on its own path (`symlinks_internal_skipped`, for example a
+`bin/tool -> tool` launcher) and oversized files of a type the content pass never
+reads at any size (`files_oversized_nontext`, for example a `.gguf` vocab fixture
+or a data table).
+
+## Consistent `--root` and `--out`
+
+Every command that takes a project accepts `--root PATH`, so composed commands do
+not have to switch between a positional path and a flag: `scan`, `diagnostic` and
+`challenge` use it as an alias of the positional project; `coverage --emit` uses it
+as the project root (the emitted label defaults to its name and the skeleton is
+written inside it unless `--out` says otherwise); `receipt` already used it for the
+evidence root. Every command that produces a JSON result accepts `--out FILE` to
+write that result as JSON (`scan`, `coverage`, `challenge`, `receipt`, `score`,
+`backlog`, `next`); the console output keeps following `--format`, and in text mode
+the CLI prints the path it wrote.
 
 Projects can suppress reviewed false positives with `.checkyourself.yml`. Use
 the stable rule ID and always scope it to the relevant path:
@@ -253,13 +274,29 @@ python3 tools/checkyourself.py challenge --format json
 
 The shipped configuration provides a working self-test challenge for S11. The
 other surfaces are explicitly marked as requiring a project-specific command;
-running one without that command fails closed. A command is always an argv
+a selected surface without one is reported as `UNCONFIGURED`, never as an
+executed `FAIL`: it gets no receipt and no finding, the run stays `complete:
+false` (exit 1) until every selected surface has passed, and the reason names
+`.checkyourself/challenges.json` to add the command to. A broken registry, by
+contrast, still fails every surface closed. A command is always an argv
 list, never a shell string. Every canonical surface has a verifier-owned
 minimum semantic contract: a positive output assertion, at least three
 semantic output tokens, and no vacuous `true`, `false`, `echo`, `printf`, or
 print-only command. `regex_match` assertions are tested against empty and
 echo-only fixtures; patterns that match those fixtures are rejected. S11 must
 reference a recognized test runner and assert a numeric pass/fail/skip count.
+
+`challenge` never writes inside the project silently. Captures and receipts go
+under `.checkyourself/challenge-runs/` unless `--output-dir` names another
+directory inside the project, the binding key lives at
+`.checkyourself/local-integrity-binding.key`, and `--out` only places the
+result JSON (it may point outside the project). In text mode the CLI prints a
+`Wrote:` line for every path it wrote; in JSON mode those lines go to stderr
+so stdout stays parseable. When nothing is configured, nothing is created. Use
+`--no-write` to execute configured challenges and print their statuses while
+writing nothing inside the project: no key, no captures, no receipts, so a
+clean checkout stays clean for downstream gates (an external `--out` is still
+written).
 S12 through S14 must assert a non-empty artifact, preferably under an ignored
 build output directory such as `build/` or `dist/`. S19 must assert JSON
 `status` and `findings` fields. These contracts are enforced when definitions load and again
