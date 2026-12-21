@@ -166,6 +166,10 @@ SECRET_VALUE_RE = re.compile(
     r"([A-Za-z0-9_\-\./+=]{16,})"
 )
 
+# A PEM private-key block header is a structure marker rather than a random token, so it
+# is the one shape the placeholder classifier must never call synthetic (GH #75 review).
+PRIVATE_KEY_SHAPE_RE = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")
+
 SECRET_SHAPE_RES = [
     re.compile(r"sk-[A-Za-z0-9]{20,}"),
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"),
@@ -173,7 +177,7 @@ SECRET_SHAPE_RES = [
     re.compile(r"AIza[0-9A-Za-z_\-]{30,}"),
     re.compile(r"ghp_[A-Za-z0-9]{30,}"),
     re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    PRIVATE_KEY_SHAPE_RE,
 ]
 
 DEBUG_FLAG_RES = [

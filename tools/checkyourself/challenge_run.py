@@ -486,7 +486,35 @@ def _challenge_finding(surface_id: str, reason: str, evidence: str) -> dict:
     }
 
 
-def challenge_from_root(root: Path, surface_id: Optional[str] = None, output_dir: Optional[Path] = None) -> dict:
+def _challenge_is_configured(definitions: dict, surface_id: str) -> bool:
+    definition = definitions.get(surface_id)
+    return isinstance(definition, dict) and isinstance(definition.get("command"), list) and bool(definition["command"])
+
+
+def _unconfigured_reason(surface_id: str) -> str:
+    return (
+        f"no challenge command is configured for {surface_id}; add one to .checkyourself/challenges.json "
+        "(run `checkyourself init` first if the project has no CheckYourself files yet)"
+    )
+
+
+def challenge_from_root(
+    root: Path,
+    surface_id: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+    *,
+    write: bool = True,
+    written_paths: Optional[List[Path]] = None,
+) -> dict:
+    """Execute the configured challenges for `root` and mint receipts for what actually ran.
+
+    A surface without a committed command is `UNCONFIGURED`, not `FAIL`: it never ran,
+    gets no receipt and no finding, and keeps `complete` false with a hint (GH #77).
+    With `write=False` nothing is written inside the project: no binding key, no captures,
+    no receipts; surfaces still execute and report their status. When nothing will run,
+    the destination directory and key are not created either, so a read-only check
+    leaves a clean checkout clean. Paths written are appended to `written_paths`.
+    """
     root = root.resolve()
     if not root.is_dir():
         raise CliError(f"project root not found: {root}")
@@ -501,13 +529,24 @@ def challenge_from_root(root: Path, surface_id: Optional[str] = None, output_dir
         destination.relative_to(root)
     except ValueError as exc:
         raise CliError("challenge output directory must stay inside the project root") from exc
-    destination.mkdir(parents=True, exist_ok=True)
-    try:
-        signing_key = _load_local_integrity_binding_key(root, create=True)
-        key_error = ""
-    except CliError as exc:
-        signing_key = None
-        key_error = str(exc)
+    # A broken registry fails every selected surface closed, so it still needs receipts; a
+    # project with nothing configured and a --no-write run write nothing at all.
+    mint_receipts = write and (
+        bool(config_error) or any(_challenge_is_configured(definitions, sid) for sid in selected)
+    )
+    key_path = _local_integrity_binding_path(root)
+    key_created = mint_receipts and not key_path.exists()
+    signing_key: Optional[bytes] = None
+    key_error = ""
+    if mint_receipts:
+        destination.mkdir(parents=True, exist_ok=True)
+        try:
+            signing_key = _load_local_integrity_binding_key(root, create=True)
+        except CliError as exc:
+            signing_key = None
+            key_error = str(exc)
+        if key_created and key_path.is_file() and written_paths is not None:
+            written_paths.append(key_path)
     run_id = secrets.token_hex(16)
     source_revision = current_tree_hash(root)
     receipts: List[dict] = []
@@ -515,12 +554,14 @@ def challenge_from_root(root: Path, surface_id: Optional[str] = None, output_dir
     surface_results: List[dict] = []
     for sid in selected:
         definition = definitions.get(sid, {})
-        execution = _run_challenge(
-            root,
-            definition if isinstance(definition, dict) else {},
-            initial_error=config_error or key_error,
-            surface_id=sid,
-        )
+        if not isinstance(definition, dict):
+            definition = {}
+        if not _challenge_is_configured(definitions, sid) and not config_error and not key_error:
+            surface_results.append(
+                {"surface_id": sid, "status": "UNCONFIGURED", "reasons": [_unconfigured_reason(sid)], "receipt": None}
+            )
+            continue
+        execution = _run_challenge(root, definition, initial_error=config_error or key_error, surface_id=sid)
         stdout = execution["stdout"]
         stderr = execution["stderr"]
         exit_code = execution["exit_code"]
@@ -528,12 +569,19 @@ def challenge_from_root(root: Path, surface_id: Optional[str] = None, output_dir
         execution_error = execution["execution_error"]
         status = execution["status"]
         reasons = execution["reasons"]
+        if not write:
+            surface_results.append({"surface_id": sid, "status": status, "reasons": reasons, "receipt": None})
+            if status != "PASS":
+                findings.append(
+                    _challenge_finding(sid, "; ".join(reasons), "captured output not persisted (--no-write)")
+                )
+            continue
         output_path = destination / f"{sid}.capture.json"
         safe_write_text(output_path, _captured_output_payload(stdout, stderr))
         receipt = _make_challenge_receipt(
             root,
             sid,
-            definition if isinstance(definition, dict) else {},
+            definition,
             output_path,
             exit_code=exit_code,
             status=status,
@@ -545,6 +593,8 @@ def challenge_from_root(root: Path, surface_id: Optional[str] = None, output_dir
         )
         receipt_path = destination / f"{sid}.receipt.json"
         safe_write_text(receipt_path, json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        if written_paths is not None:
+            written_paths.extend([output_path, receipt_path])
         receipt["receipt_path"] = receipt_path.relative_to(root).as_posix()
         receipt["captured_output"] = output_path.relative_to(root).as_posix()
         receipts.append(receipt)
@@ -558,13 +608,14 @@ def challenge_from_root(root: Path, surface_id: Optional[str] = None, output_dir
                 "receipt": receipt,
             }
         )
+    unconfigured = [item["surface_id"] for item in surface_results if item["status"] == "UNCONFIGURED"]
     result = {
         "tool": TOOL_NAME,
         "schema": CHALLENGE_RESULT_SCHEMA_ID,
         "generated_at": now_iso(),
         "project": str(root),
         "source_revision": source_revision,
-        "complete": not findings and not config_error,
+        "complete": not findings and not config_error and not unconfigured,
         "surfaces": surface_results,
         "receipts": receipts,
         "findings": findings,

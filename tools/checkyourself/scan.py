@@ -28,6 +28,7 @@ from .scanning import (
     is_env_example_name,
     iter_files,
     path_hints,
+    scan_is_incomplete,
     tree_sample,
 )
 from .util import now_iso
@@ -303,14 +304,7 @@ def scan(root: Path, deep: bool = False, max_files: int = DEFAULT_MAX_FILES) -> 
     content = scan_file_contents(root, files, scan_limits)
     scan_limits["truncated_files"] = sorted(set(scan_limits["truncated_files"]))
     scan_limits["unreadable_files"] = sorted(set(scan_limits["unreadable_files"]))
-    scan_limits["incomplete"] = bool(
-        scan_limits["truncated"]
-        or scan_limits["symlinks_skipped"]
-        or scan_limits["symlink_dirs_skipped"]
-        or scan_limits["files_oversized"]
-        or scan_limits["files_unreadable"]
-        or scan_limits["content_truncated"]
-    )
+    scan_limits["incomplete"] = scan_is_incomplete(scan_limits)
     tests = find_tests(root, files)
     ci = find_ci(root)
     hints = path_hints(root, files)
