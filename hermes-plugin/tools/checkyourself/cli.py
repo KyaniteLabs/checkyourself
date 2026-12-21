@@ -111,14 +111,28 @@ def command_challenge(args: argparse.Namespace) -> int:
         output_dir = Path(args.output_dir)
         if not output_dir.is_absolute():
             output_dir = root / output_dir
-    result = challenge_from_root(root, args.surface, output_dir)
+    written: List[Path] = []
+    result = challenge_from_root(root, args.surface, output_dir, write=not args.no_write, written_paths=written)
     if args.out:
         out = Path(args.out)
         if not out.is_absolute():
             out = Path.cwd() / out
         safe_write_text(out, json.dumps(result, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        written.append(out)
+
+    def shown(path: Path) -> str:
+        try:
+            return path.relative_to(root).as_posix()
+        except ValueError:
+            return str(path)
+
+    # Every path written is printed, never silent (GH #77): on stdout in text mode, on stderr
+    # in JSON mode so stdout stays parseable.
+    written_lines = [f"Wrote: {shown(path)}" for path in written]
     if args.format == "json":
         write_json(result)
+        for line in written_lines:
+            print(line, file=sys.stderr)
     else:
         print("Challenges passed" if result["complete"] else "Challenges incomplete")
         for item in result["surfaces"]:
@@ -126,6 +140,10 @@ def command_challenge(args: argparse.Namespace) -> int:
             for reason in item.get("reasons") or []:
                 print(f"  {reason}")
         print(f"Receipts: {len(result['receipts'])}")
+        if args.no_write:
+            print("Wrote nothing inside the project (--no-write).")
+        for line in written_lines:
+            print(line)
     return 0 if result["complete"] else 1
 
 
@@ -357,6 +375,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run one canonical surface instead of all configured surfaces.",
     )
     p.add_argument("--output-dir", help="Directory under the project root for captured output and receipts.")
+    p.add_argument(
+        "--no-write",
+        action="store_true",
+        help="Execute configured challenges and print statuses, but write nothing inside the project: "
+        "no binding key, no captures, no receipts (an external --out is still written).",
+    )
     p.add_argument("--out", help="Write the challenge result JSON to this path.")
     p.add_argument("--format", choices=("text", "json"), default="text")
     p.set_defaults(func=command_challenge)
