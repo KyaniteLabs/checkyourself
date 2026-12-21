@@ -18,6 +18,7 @@ from .constants import (
     DEFAULT_CRED_RE,
     DEFAULT_CRED_URL_RE,
     EXTENSIONLESS_CONFIG_NAMES,
+    PRIVATE_KEY_SHAPE_RE,
     SECRET_NAME_RE,
     SECRET_SHAPE_RES,
     SECRET_VALUE_RE,
@@ -219,10 +220,14 @@ def synthetic_credential_reason(value: str) -> Optional[str]:
     periodic or low-diversity characters, or keyboard and documentation sequences such as
     1234567890. Callers apply this only in test, fixture and example paths, so a
     real-looking key stays a P0 wherever it sits and even a synthetic one stays a P0 in
-    production code.
+    production code. A private-key block header is a structure marker rather than a
+    token and is never a placeholder: a committed key under tests/ is the leak this
+    detector exists for.
     """
     if not value:
         return "empty credential fixture"
+    if PRIVATE_KEY_SHAPE_RE.search(value):
+        return None
     if _SYNTHETIC_CREDENTIAL_MARKER_RE.search(value):
         return "credential fixture carries a test, example or placeholder marker"
     if (

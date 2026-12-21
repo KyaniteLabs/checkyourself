@@ -12,6 +12,8 @@ never contains one (keeps gitleaks clean).
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import subprocess
 import sys
@@ -31,6 +33,27 @@ AWS_DOC_EXAMPLE = "AKIA" + "IOSFODNN7" + "EXAMPLE"
 # Realistic values: mixed case and digits, no runs, no marker words.
 REALISTIC_SK = "sk-" + "Q7m2Zx9bLp4Rt8WdYh6N"
 REALISTIC_AWS = "AKIA" + "Q7M2ZX9BLP4RT8WD"
+# Private-key block headers (review finding SEC-R1-1 on GH #75): the shape of a committed
+# key, which must stay a P0 under tests/ and under src/ alike.
+PEM_DASHES = "-" * 5
+PRIVATE_KEY_HEADERS = [
+    PEM_DASHES + "BEGIN " + name + PEM_DASHES
+    for name in ("RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "PRIVATE KEY")
+]
+
+
+def realistic_pem_block() -> str:
+    """A real-format PEM RSA key: header, 64-column base64 body, footer.
+
+    The body is base64 of sha512 digests, mixed case and digits with no runs, built at run
+    time so the committed source holds no key-shaped literal.
+    """
+    body = "".join(
+        base64.b64encode(hashlib.sha512(f"checkyourself GH #75 key {n}".encode()).digest()).decode("ascii")
+        for n in (1, 2, 3)
+    )
+    lines = [body[i : i + 64] for i in range(0, len(body), 64)]
+    return "\n".join([PRIVATE_KEY_HEADERS[0], *lines, PEM_DASHES + "END RSA PRIVATE KEY" + PEM_DASHES, ""])
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
@@ -75,6 +98,13 @@ class SyntheticCredentialReasonTests(unittest.TestCase):
 
     def test_empty_value_is_explained(self) -> None:
         self.assertEqual(detectors.synthetic_credential_reason(""), "empty credential fixture")
+
+    def test_private_key_headers_are_never_placeholders(self) -> None:
+        # The dash run alone would read as a repeated-character placeholder; the header is
+        # the shape of a committed key, so the classifier must pass it through (SEC-R1-1).
+        for header in PRIVATE_KEY_HEADERS:
+            with self.subTest(header=header):
+                self.assertIsNone(detectors.synthetic_credential_reason(header))
 
 
 class SecretFixturePathTests(unittest.TestCase):
@@ -149,6 +179,24 @@ class SecretFixturePathTests(unittest.TestCase):
             report = self.scan(project)
         self.assertIn("CY-SECRET-001", {f["id"] for f in report["findings"]})
         self.assertFalse(self.shape_suppressions(report))
+
+    def test_real_format_private_key_is_a_p0_under_tests_and_under_src(self) -> None:
+        # Security review finding SEC-R1-1: a real key committed under tests/fixtures/ must
+        # not drop out of the P0 list just because the path is a fixture path.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "tests" / "fixtures").mkdir(parents=True)
+            (project / "src" / "config").mkdir(parents=True)
+            for rel in ("tests/fixtures/client_key.txt", "src/config/client_key.txt"):
+                (project / rel).write_text(realistic_pem_block(), encoding="utf-8")
+            report = self.scan(project)
+        shapes = [f for f in report["findings"] if f["id"] == "CY-SECRET-001"]
+        self.assertEqual(len(shapes), 1, [f["evidence"] for f in shapes])
+        self.assertEqual(
+            sorted(e.split(" (")[0] for e in shapes[0]["evidence"]),
+            ["src/config/client_key.txt:1", "tests/fixtures/client_key.txt:1"],
+        )
+        self.assertEqual(self.shape_suppressions(report), [])
 
     def test_mixed_file_with_a_realistic_key_keeps_only_that_p0(self) -> None:
         placeholder = "sk-" + "x" * 32
