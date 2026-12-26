@@ -1,6 +1,8 @@
 # CheckYourself
 
-<p align="center"><img src="branding/checkyourself-512.png" alt="CheckYourself icon: a smoky quartz core inside a black tourmaline return frame" width="128"></p>
+<p align="center">
+  <img src="branding/checkyourself-hero.webp" alt="CheckYourself — read-only completion-evidence workflow for AI-built apps by KyaniteLabs" width="100%">
+</p>
 
 For AI app builders, CheckYourself runs local challenges to test claimed work, record evidence, and expose risks. Score is not a guarantee.
 
