@@ -21,6 +21,7 @@
 - For dependency/security remediation, verify the default-branch alert state after merge before saying the finding is resolved.
 - For a 100% readiness claim, require agreement between scanner findings, live dependency/security alerts, default-branch CI, and git branch state.
 - Treat lockfile source as evidence. Version strings alone do not prove an advisory is fixed when a registry crate, local patch, fork, or vendored crate may differ.
+- Audit design and copy decisions against the fleet Slop Signals Database (`90_ADVANCED/slop-signals/signals.json`) and state the `Slop audit:` result before closeout.
 
 ## Never
 
