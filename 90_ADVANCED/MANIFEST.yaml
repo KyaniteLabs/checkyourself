@@ -412,3 +412,18 @@ capabilities:
       - "data residency"
       - "audit evidence"
       - "privacy review"
+  - id: prodhardening.design_craft
+    name: design-craft
+    layer: "19 Design Craft & Anti-Slop"
+    path: capabilities/19-design-craft/SKILL.md
+    summary: "Audit design decisions for slop, raise weak defaults to deliberate S+ choices, and use the fleet Slop Signals Database."
+    triggers:
+      - "design audit"
+      - "design review"
+      - "slop"
+      - "slop audit"
+      - "taste decisions"
+      - "AI tells"
+      - "boilerplate"
+      - "placeholder copy"
+      - "low-effort default"
