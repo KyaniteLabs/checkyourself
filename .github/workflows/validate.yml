@@ -42,9 +42,6 @@ jobs:
         with:
           python-version: "3.x"
 
-      - name: Install test runner (S11 challenge contracts exercise pytest)
-        run: python -m pip install pytest
-
       - name: Install ruff (version pinned so CI and local lint agree)
         run: python -m pip install ruff==0.16.5
 
@@ -67,8 +64,16 @@ jobs:
           python -m py_compile tools/validate_public.py tools/checkyourself.py tools/lint_sizes.py
           python -m py_compile tools/checkyourself/*.py tests/test_checkyourself_cli.py tests/test_validate_public.py tests/test_documentation_contract.py
 
-      - name: Run unit tests
-        run: python -m unittest discover -s tests
+      # Deliberately runs before pytest is installed: package.json claims the CLI
+      # suite is stdlib-only, so a fixture that shells out to pytest must fail here
+      # (GH #79), not pass only because CI happened to install it.
+      - name: Run unit tests (stdlib-only Python, no pytest installed)
+        run: |
+          python -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('pytest') is None else 1)"
+          python -m unittest discover -s tests
+
+      - name: Install pytest (Hermes plugin tests only)
+        run: python -m pip install pytest
 
       - name: Run Hermes plugin tests
         run: python -m pytest plugins/checkyourself-hermes/tests -q -p no:cacheprovider
