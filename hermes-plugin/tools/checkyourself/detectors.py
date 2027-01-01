@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 import json
 import re
+import tokenize
 from typing import Any, Dict, List, Optional, Sequence
 from .constants import (
     CODE_EXTENSIONS,
@@ -16,6 +18,7 @@ from .constants import (
     DEFAULT_CRED_RE,
     DEFAULT_CRED_URL_RE,
     EXTENSIONLESS_CONFIG_NAMES,
+    PRIVATE_KEY_SHAPE_RE,
     SECRET_NAME_RE,
     SECRET_SHAPE_RES,
     SECRET_VALUE_RE,
@@ -63,6 +66,109 @@ def detector_or_guard_context_reason(lines: Sequence[str], index: int) -> Option
     return None
 
 
+# Credential-name fragments that are ML token identifiers, not secrets (GH #76). Matched
+# against the whole identifier around the name, so `kvBytesPerToken` is judged as a name
+# rather than by the `Token` fragment it contains; a bare `token` never matches. Plural and
+# `_id` forms (`max_tokens`, `eos_token_id`) never reach this check: the name regex's
+# `(?![a-z])` rejects them before a value is even considered.
+_BENIGN_CREDENTIAL_NAME_RE = re.compile(r"(?i)(?:bytespertoken$|^(?:eos|bos|pad|unk|cls|sep|mask|max|min)_?tokens?$)")
+_IDENTIFIER_CHAR_RE = re.compile(r"[A-Za-z0-9_]")
+# `Self.defaultKVBytesPerToken`, `input_ids.encode`, `tokenizer.pad_token_id`: identifier
+# segments are letters only (optionally digits at the end), so a JWT or base64 key with
+# digits inside a segment never reads as a reference.
+_DOTTED_REFERENCE_RE = re.compile(r"^[A-Za-z_][A-Za-z_]*\d*(?:\.[A-Za-z_][A-Za-z_]*\d*)+$")
+_FSTRING_PREFIX_RE = re.compile(r"^[A-Za-z]{0,2}[fF][A-Za-z]{0,2}['\"]")
+_FSTRING_MIDDLE = getattr(tokenize, "FSTRING_MIDDLE", None)
+
+
+def _identifier_around(line: str, position: int) -> str:
+    start = position
+    end = position
+    while start > 0 and _IDENTIFIER_CHAR_RE.match(line[start - 1]):
+        start -= 1
+    while end < len(line) and _IDENTIFIER_CHAR_RE.match(line[end]):
+        end += 1
+    return line[start:end]
+
+
+def benign_secret_assignment_reason(line: str, match: "re.Match[str]") -> Optional[str]:
+    """Explain why a secret-name assignment is not a hardcoded credential, else None.
+
+    Numeric and ML token identifiers (`kvBytesPerToken`, `eos_token_id`, `max_tokens`) carry
+    the `token` fragment; dynamic lookups (`resolved_peer.get(...)`, `os.environ[...]`) and
+    dotted attribute references (`Self.defaultKVBytesPerToken`) are values the program
+    resolves at run time. None of them is a literal the developer typed in.
+    """
+    if _BENIGN_CREDENTIAL_NAME_RE.search(_identifier_around(line, match.start(1))):
+        return "name is a numeric or ML token identifier, not a credential"
+    after = line[match.end(2) : match.end(2) + 1]
+    if after in ("(", "["):
+        return "value is a dynamic lookup or call, not a literal"
+    quoted = match.start(2) > 0 and line[match.start(2) - 1] in "'\""
+    if not quoted and _DOTTED_REFERENCE_RE.match(match.group(2)):
+        return "value is a dotted attribute reference, not a literal"
+    return None
+
+
+def python_quoted_view(text: str) -> Optional[Dict[str, Any]]:
+    """Tokenize Python source into what the sink regexes cannot see (GH #76).
+
+    Returns `quoted` spans (string literals and comments, as (first_row, first_col, last_row,
+    last_col)) and `explicit_loader_rows` (rows of `yaml.load(...)` calls that name a Loader or
+    pass a second argument, even when nested parentheses or line breaks hid it from the regex),
+    or None when the text does not tokenize; the caller then keeps the regex-only verdict.
+    F-strings are not treated as quoted before 3.12, where their tokens are not split.
+    """
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError, ValueError):
+        return None
+    quoted: List[tuple] = []
+    explicit_loader_rows: set = set()
+    for index, token in enumerate(tokens):
+        is_string = token.type == tokenize.STRING and not _FSTRING_PREFIX_RE.match(token.string)
+        is_middle = _FSTRING_MIDDLE is not None and token.type == _FSTRING_MIDDLE
+        if token.type == tokenize.COMMENT or is_string or is_middle:
+            quoted.append((*token.start, *token.end))
+        is_loader_call = (
+            index >= 2
+            and index + 1 < len(tokens)
+            and token.string == "load"
+            and tokens[index - 1].string == "."
+            and tokens[index - 2].string == "yaml"
+            and tokens[index + 1].string == "("
+        )
+        if is_loader_call:
+            depth, commas, names, cursor = 1, 0, [], index + 2
+            while cursor < len(tokens) and depth > 0:
+                other = tokens[cursor].string
+                if other == "(":
+                    depth += 1
+                elif other == ")":
+                    depth -= 1
+                elif depth == 1:
+                    commas += other == ","
+                    names += [other] if tokens[cursor].type == tokenize.NAME else []
+                cursor += 1
+            if commas >= 1 or any(name.endswith("Loader") for name in names):
+                explicit_loader_rows.add(token.start[0])
+    return {"quoted": quoted, "explicit_loader_rows": explicit_loader_rows}
+
+
+def sink_is_quoted(view: Dict[str, Any], row: int, start: int, end: int) -> bool:
+    """True when the regex match at (row, start:end) sits inside a string literal or comment."""
+    for first_row, first_col, last_row, last_col in view["quoted"]:
+        if first_row < row < last_row:
+            return True
+        if first_row == row == last_row and first_col <= start and end <= last_col:
+            return True
+        if first_row == row < last_row and first_col <= start:
+            return True
+        if last_row == row > first_row and end <= last_col:
+            return True
+    return False
+
+
 SOURCEMAP_CONFIG_NAMES = {
     "next.config.js",
     "next.config.mjs",
@@ -71,14 +177,81 @@ SOURCEMAP_CONFIG_NAMES = {
     "webpack.config.ts",
 }
 
+# Placeholder vocabulary that real keys never carry (GH #75). Marker words are
+# matched case-insensitively anywhere in the credential-shaped value.
+_SYNTHETIC_CREDENTIAL_MARKER_RE = re.compile(
+    r"(?i)(?:test|exampl|sample|dummy|fake|placehold|redact|changeme|change_me|notreal|not_real|abcdef|123456|654321|xxxx|aaaa|0000)"
+)
+_REPEATED_CHARACTER_RUN_RE = re.compile(r"(.)\1{3,}")
+_SEQUENTIAL_RUN_LENGTH = 6
+
+
+def has_sequential_run(value: str, length: int = _SEQUENTIAL_RUN_LENGTH) -> bool:
+    """True when `value` holds `length` consecutive alphanumerics stepping by +1 or -1."""
+    for start in range(0, len(value) - length + 1):
+        first = value[start]
+        if not first.isalnum():
+            continue
+        step = ord(value[start + 1]) - ord(first)
+        if step not in (1, -1):
+            continue
+        if all(
+            value[i].isalnum() and ord(value[i + 1]) - ord(value[i]) == step for i in range(start, start + length - 1)
+        ):
+            return True
+    return False
+
+
+def has_periodic_run(value: str, repeats: int = 4) -> bool:
+    """True when a 2- or 3-character unit repeats `repeats` times in a row (abababab, abcabcabc)."""
+    for period in (2, 3):
+        span = period * repeats
+        for start in range(0, len(value) - span + 1):
+            unit = value[start : start + period]
+            if value[start : start + span] == unit * repeats:
+                return True
+    return False
+
+
+def synthetic_credential_reason(value: str) -> Optional[str]:
+    """Explain why a credential-shaped value reads as a hand-written placeholder, else None.
+
+    Real keys are random. Fixtures carry marker words (test, example, dummy), repeated,
+    periodic or low-diversity characters, or keyboard and documentation sequences such as
+    1234567890. Callers apply this only in test, fixture and example paths, so a
+    real-looking key stays a P0 wherever it sits and even a synthetic one stays a P0 in
+    production code. A private-key block header is a structure marker rather than a
+    token and is never a placeholder: a committed key under tests/ is the leak this
+    detector exists for.
+    """
+    if not value:
+        return "empty credential fixture"
+    if PRIVATE_KEY_SHAPE_RE.search(value):
+        return None
+    if _SYNTHETIC_CREDENTIAL_MARKER_RE.search(value):
+        return "credential fixture carries a test, example or placeholder marker"
+    if (
+        _REPEATED_CHARACTER_RUN_RE.search(value)
+        or len(set(value)) <= max(4, len(value) // 4)
+        or has_periodic_run(value)
+    ):
+        return "credential fixture is a repeated or low-diversity placeholder"
+    if has_sequential_run(value):
+        return "credential fixture contains a sequential run"
+    return None
+
 
 def scan_file_contents(root: Path, files: List[Path], scan_limits: Optional[dict] = None) -> Dict[str, Any]:
     """Single content pass over every scannable file, feeding all detectors.
 
     High-confidence secrets are scanned everywhere, including tests and docs,
-    because real credentials get committed in both. Low-confidence secret
-    assignments and heuristic sink matches record context suppression reasons
-    for docs/tests/audits and detector or explicitly guarded eval text.
+    because real credentials get committed in both; in test, fixture and example
+    paths a value that reads as a hand-written placeholder is recorded as review
+    context instead of a P0 (GH #75). Low-confidence secret assignments and
+    heuristic sink matches record context suppression reasons for docs/tests/audits
+    and detector or explicitly guarded eval text; in Python files a sink pattern
+    inside a string literal or comment, or a yaml.load call with an explicit
+    Loader, is quoted text rather than an executable call (GH #76).
     """
     results: Dict[str, List[str]] = {
         "env_files": [],
@@ -144,19 +317,31 @@ def scan_file_contents(root: Path, files: List[Path], scan_limits: Optional[dict
         is_config = suffix in CONFIG_EXTENSIONS or kind is not None or is_known_config
 
         lines = text.splitlines()
+        python_views: List[Optional[Dict[str, Any]]] = []
         for line_no, line in enumerate(lines, start=1):
             stripped = line.strip()
-            if any(r.search(line) for r in SECRET_SHAPE_RES):
-                results["suspicious_high"].append(
-                    secret_evidence(
-                        rp,
-                        line_no,
-                        "high-confidence credential shape",
-                        "credential_shape",
-                        "high",
-                        line,
+            shape_values = [m.group(0) for r in SECRET_SHAPE_RES for m in r.finditer(line)]
+            if shape_values:
+                placeholder = None
+                if in_test_path:
+                    reasons = [synthetic_credential_reason(value) for value in shape_values]
+                    if all(reasons):
+                        placeholder = reasons[0]
+                if placeholder:
+                    suppress_context(
+                        rp, line_no, "credential_shape", f"{placeholder} in a test/fixture path; review context"
                     )
-                )
+                else:
+                    results["suspicious_high"].append(
+                        secret_evidence(
+                            rp,
+                            line_no,
+                            "high-confidence credential shape",
+                            "credential_shape",
+                            "high",
+                            line,
+                        )
+                    )
             else:
                 value_match = SECRET_VALUE_RE.search(line)
                 if (
@@ -165,8 +350,9 @@ def scan_file_contents(root: Path, files: List[Path], scan_limits: Optional[dict
                     and not stripped.startswith(("#", "//", "*"))
                     and not is_placeholder_secret_value(value_match.group(2))
                 ):
-                    if path_reason:
-                        suppress_context(rp, line_no, "secret_name_and_assignment", path_reason)
+                    reason = path_reason or benign_secret_assignment_reason(line, value_match)
+                    if reason:
+                        suppress_context(rp, line_no, "secret_name_and_assignment", reason)
                     else:
                         results["suspicious_low"].append(
                             secret_evidence(
@@ -195,13 +381,24 @@ def scan_file_contents(root: Path, files: List[Path], scan_limits: Optional[dict
                     results["default_credentials"].append(f"{rp}:{line_no} ({compact_context(line)})")
             if is_code:
                 for sink_re, label in DANGEROUS_SINK_RES:
-                    if sink_re.search(line):
-                        reason = detector_or_guard_context_reason(lines, line_no - 1)
-                        if reason:
-                            suppress_context(rp, line_no, label, reason)
-                        else:
-                            results["dangerous_sinks"].append(f"{rp}:{line_no} ({label}; {compact_context(line)})")
-                        break
+                    sink_match = sink_re.search(line)
+                    if not sink_match:
+                        continue
+                    reason = detector_or_guard_context_reason(lines, line_no - 1)
+                    if reason is None and suffix == ".py":
+                        if not python_views:
+                            python_views.append(python_quoted_view(text))
+                        view = python_views[0]
+                        if view is not None:
+                            if "yaml.load" in label and line_no in view["explicit_loader_rows"]:
+                                reason = "yaml.load names an explicit Loader, not the unsafe default"
+                            elif sink_is_quoted(view, line_no, sink_match.start(), sink_match.end()):
+                                reason = "sink pattern sits inside a string literal or comment, not an executable call"
+                    if reason:
+                        suppress_context(rp, line_no, label, reason)
+                    else:
+                        results["dangerous_sinks"].append(f"{rp}:{line_no} ({label}; {compact_context(line)})")
+                    break
             if name in SOURCEMAP_CONFIG_NAMES and any(r.search(line) for r in SOURCEMAP_RES):
                 results["sourcemap_configs"].append(f"{rp}:{line_no} ({compact_context(line)})")
 

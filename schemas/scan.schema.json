@@ -38,6 +38,16 @@
         "truncated": { "type": "boolean" },
         "files_beyond_limit": { "type": "integer", "minimum": 0 },
         "symlinks_skipped": { "type": "integer", "minimum": 0 },
+        "symlinks_internal_skipped": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "In-repo symlinks whose target is scanned on its own path; reported, never an incompleteness trigger."
+        },
+        "files_oversized_nontext": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Files above the size cap whose type the content pass never reads (binary or data assets); reported, never an incompleteness trigger."
+        },
         "files_unreadable": { "type": "integer", "minimum": 0 }
       }
     },

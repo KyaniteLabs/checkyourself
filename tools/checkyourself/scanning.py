@@ -7,11 +7,70 @@ import fnmatch
 import json
 import os
 from typing import Dict, List, Optional, Tuple
-from .constants import DEPENDENCY_HINTS, ENV_EXAMPLE_NAMES, IGNORED_DIRS, RISK_PATH_HINTS, STACK_FILES
+from .constants import (
+    DEPENDENCY_HINTS,
+    ENV_EXAMPLE_NAMES,
+    EXTENSIONLESS_CONFIG_NAMES,
+    IGNORED_DIRS,
+    RISK_PATH_HINTS,
+    STACK_FILES,
+    TEXT_EXTENSIONS,
+)
 from .util import read_text, redact_sensitive_text, rel
 
 
 DEFAULT_MAX_FILES = 6000
+MAX_FILE_BYTES = 2_000_000
+
+
+def content_eligible(name: str, suffix: str) -> bool:
+    """Whether the content pass reads this file: a text or code suffix, an env file, or a known extensionless config.
+
+    Mirrors the filter at the top of detectors.scan_file_contents; keep the two in step.
+    """
+    return (
+        suffix in TEXT_EXTENSIONS
+        or name.startswith(".env")
+        or classify_env_file(name) is not None
+        or name in EXTENSIONLESS_CONFIG_NAMES
+    )
+
+
+def symlink_target_is_in_tree(root: Path, path: Path) -> bool:
+    """True when a symlink resolves to a regular file inside `root` that the walk also visits.
+
+    The walk never reads through symlinks. An in-repo link such as `bin/tool -> tool` adds
+    nothing to scan when its target is walked on its own, so it is reported as an internal
+    link rather than as skipped content (GH #78). Targets under ignored directories or
+    outside the tree keep the conservative verdict.
+    """
+    try:
+        real = path.resolve(strict=True)
+        inside = real.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not real.is_file():
+        return False
+    for part in inside.parts[:-1]:
+        if part in IGNORED_DIRS or (part.startswith(".") and part != ".github"):
+            return False
+    return True
+
+
+def scan_is_incomplete(stats: dict) -> bool:
+    """True only when content the content pass should have read may be missing (GH #78).
+
+    Internal symlinks (target walked on its own) and oversized files of a type the content
+    pass never reads are reported by name but do not make the scan incomplete.
+    """
+    return bool(
+        stats["truncated"]
+        or stats["symlinks_skipped"]
+        or stats["symlink_dirs_skipped"]
+        or stats["files_oversized"]
+        or stats["files_unreadable"]
+        or stats.get("content_truncated", 0)
+    )
 
 
 def keep_dir(parent: Path, name: str) -> bool:
@@ -31,8 +90,10 @@ def iter_files(root: Path, limit: int = DEFAULT_MAX_FILES) -> Tuple[List[Path], 
         "truncated": False,
         "files_beyond_limit": 0,
         "symlinks_skipped": 0,
+        "symlinks_internal_skipped": 0,
         "symlink_dirs_skipped": 0,
         "files_oversized": 0,
+        "files_oversized_nontext": 0,
         "files_unreadable": 0,
         "content_truncated": 0,
         "skipped_files": [],
@@ -56,16 +117,23 @@ def iter_files(root: Path, limit: int = DEFAULT_MAX_FILES) -> Tuple[List[Path], 
         dirnames[:] = kept_dirnames
         for name in sorted(filenames):
             p = parent / name
+            lowered = name.lower()
             if p.is_symlink():
-                stats["symlinks_skipped"] += 1
+                # Reported either way; only links whose target is not walked on its own hide content.
+                bucket = "symlinks_internal_skipped" if symlink_target_is_in_tree(root, p) else "symlinks_skipped"
+                stats[bucket] += 1
                 stats["skipped_files"].append(rel(root, p))
                 continue
             try:
                 real = p.resolve(strict=True)
                 real.relative_to(root)
-                if real.stat().st_size > 2_000_000:
-                    stats["files_oversized"] += 1
-                    stats["oversized_files"].append(rel(root, p))
+                if real.stat().st_size > MAX_FILE_BYTES:
+                    if content_eligible(lowered, Path(lowered).suffix):
+                        stats["files_oversized"] += 1
+                        stats["oversized_files"].append(rel(root, p))
+                    else:
+                        # A binary or data asset above the cap was never going to be read, at any size.
+                        stats["files_oversized_nontext"] += 1
                     continue
             except ValueError:
                 # Resolves outside the scanned tree (e.g. via a parent link).
@@ -91,13 +159,7 @@ def iter_files(root: Path, limit: int = DEFAULT_MAX_FILES) -> Tuple[List[Path], 
     stats["oversized_files"] = sorted(set(stats["oversized_files"]))
     stats["unreadable_files"] = sorted(set(stats["unreadable_files"]))
     stats["truncated_files"] = sorted(set(stats["truncated_files"]))
-    stats["incomplete"] = bool(
-        stats["truncated"]
-        or stats["symlinks_skipped"]
-        or stats["symlink_dirs_skipped"]
-        or stats["files_oversized"]
-        or stats["files_unreadable"]
-    )
+    stats["incomplete"] = scan_is_incomplete(stats)
     return files, stats
 
 
