@@ -3659,7 +3659,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                 project,
                 {
                     "S11": {
-                        "command": [sys.executable, "-c", "import pytest; print('1 passed in 0.01s')"],
+                        "command": [sys.executable, "-c", "import unittest; print('1 passed in 0.01s')"],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": ".*"},
                         "output_kind": "text",
@@ -3770,14 +3770,22 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
     def test_executed_challenge_receipt_is_the_only_full_credit_class(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
-            (project / "test_challenge.py").write_text("def test_challenge():\n    assert True\n", encoding="utf-8")
+            # The stdlib runner keeps this fixture honest on a Python without pytest:
+            # the suite claims stdlib-only, so no challenge command may require it.
+            (project / "test_challenge.py").write_text(
+                "import unittest\n\n\nclass ChallengeCase(unittest.TestCase):\n"
+                "    def test_challenge(self):\n        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
             self._write_challenges(
                 project,
                 {
                     "S11": {
-                        "command": [sys.executable, "-m", "pytest", "-q"],
+                        "command": [sys.executable, "-m", "unittest", "-q", "test_challenge"],
                         "timeout_s": 120,
-                        "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
+                        # unittest reports "Ran N test(s) in"; the alternation keeps this a
+                        # pass-count assertion in the S11 contract's own terms.
+                        "success": {"exit_zero": True, "regex_match": r"(?:Ran \d+ tests? in|\b\d+ passed\b)"},
                         "output_kind": "text",
                     },
                 },
@@ -3866,7 +3874,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                         "command": [
                             sys.executable,
                             "-c",
-                            "import pytest, time; print(f'1 passed in {time.time_ns()}ms')",
+                            "import unittest, time; print(f'1 passed in {time.time_ns()}ms')",
                         ],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
@@ -3892,7 +3900,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                 project,
                 {
                     "S11": {
-                        "command": [sys.executable, "-c", "import pytest; print('1 passed in 0.01s')"],
+                        "command": [sys.executable, "-c", "import unittest; print('1 passed in 0.01s')"],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
                         "output_kind": "text",
@@ -3923,8 +3931,9 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                         "command": [
                             sys.executable,
                             "-c",
-                            "from pathlib import Path; import pytest, sys; print('1 passed checks'); raise SystemExit(0"
-                            " if Path('.checkyourself/challenge-runs/state.txt').read_text().strip() == 'pass' else 7)",
+                            "from pathlib import Path; import unittest, sys; print('1 passed checks'); "
+                            "raise SystemExit(0 if Path('.checkyourself/challenge-runs/state.txt').read_text().strip() "
+                            "== 'pass' else 7)",
                         ],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
@@ -3956,8 +3965,9 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                         "command": [
                             sys.executable,
                             "-c",
-                            "from pathlib import Path; import pytest; print('1 passed checks' if Path('.checkyourself/c"
-                            "hallenge-runs/state.txt').read_text().strip() == 'pass' else 'not a test result')",
+                            "from pathlib import Path; import unittest; "
+                            "print('1 passed checks' if Path('.checkyourself/challenge-runs/state.txt')"
+                            ".read_text().strip() == 'pass' else 'not a test result')",
                         ],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
@@ -3987,7 +3997,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                 project,
                 {
                     "S11": {
-                        "command": [sys.executable, "-c", "import pytest; print('1 passed in 0.01s')"],
+                        "command": [sys.executable, "-c", "import unittest; print('1 passed in 0.01s')"],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
                         "output_kind": "text",
@@ -4017,7 +4027,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                 project,
                 {
                     "S11": {
-                        "command": [sys.executable, "-c", "import pytest; print('1 passed in 0.01s')"],
+                        "command": [sys.executable, "-c", "import unittest; print('1 passed in 0.01s')"],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
                         "output_kind": "text",
@@ -4040,7 +4050,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                 project,
                 {
                     "S11": {
-                        "command": [sys.executable, "-c", "import pytest; print('1 passed in 0.01s')"],
+                        "command": [sys.executable, "-c", "import unittest; print('1 passed in 0.01s')"],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
                         "output_kind": "text",
@@ -4069,8 +4079,8 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                         "command": [
                             sys.executable,
                             "-c",
-                            "import pytest; from pathlib import Path; print(Path('.checkyourself/challenge-runs/input.t"
-                            "xt').read_text().strip() + ' 1 passed')",
+                            "import unittest; from pathlib import Path; "
+                            "print(Path('.checkyourself/challenge-runs/input.txt').read_text().strip() + ' 1 passed')",
                         ],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
@@ -4222,7 +4232,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                         "command": [
                             sys.executable,
                             "-c",
-                            "import pytest; print('0 passed in 0.01s'); raise SystemExit(3)",
+                            "import unittest; print('0 passed in 0.01s'); raise SystemExit(3)",
                         ],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
@@ -4272,7 +4282,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                 project,
                 {
                     "S11": {
-                        "command": [sys.executable, "-c", "import pytest; import time; time.sleep(2)"],
+                        "command": [sys.executable, "-c", "import unittest; import time; time.sleep(2)"],
                         "timeout_s": 0.1,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
                         "output_kind": "text",
@@ -4344,7 +4354,7 @@ cy.append_score_history(Path(sys.argv[2]), cy.score_from_inputs({"findings": []}
                 project,
                 {
                     "S11": {
-                        "command": [sys.executable, "-c", "import pytest; print('1 passed in 0.01s')"],
+                        "command": [sys.executable, "-c", "import unittest; print('1 passed in 0.01s')"],
                         "timeout_s": 120,
                         "success": {"exit_zero": True, "regex_match": r"\b\d+\s+passed\b"},
                         "output_kind": "text",

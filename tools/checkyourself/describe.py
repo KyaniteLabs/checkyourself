@@ -57,7 +57,12 @@ def describe_capabilities() -> dict:
         (
             "challenge",
             "Execute committed per-surface commands and mint executed receipts from verifier-captured output.",
-            {"project": "optional path", "surface": "optional canonical surface ID"},
+            {
+                "project": "optional path",
+                "surface": "optional canonical surface ID",
+                "no_write": "optional boolean; write nothing inside the project",
+                "out": "optional json path",
+            },
             CHALLENGE_RESULT_SCHEMA_ID,
         ),
         (
