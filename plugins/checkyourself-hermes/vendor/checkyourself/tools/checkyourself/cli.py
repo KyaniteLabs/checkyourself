@@ -28,7 +28,7 @@ from .validation import validate_artifact
 
 
 def command_scan(args: argparse.Namespace) -> int:
-    root = Path(args.project).resolve()
+    root = Path(args.root or args.project).resolve()
     if not root.is_dir():
         raise CliError(f"project root not found: {root}")
     data = scan(root, deep=getattr(args, "deep", False), max_files=getattr(args, "max_files", DEFAULT_MAX_FILES))
@@ -90,10 +90,11 @@ def command_coverage(args: argparse.Namespace) -> int:
             for warning in result["warnings"]:
                 print(f"- warning: {warning}")
         return 0 if result["complete"] else 1
-    data = coverage_emit(args.project or "")
+    root = Path(args.root).resolve() if args.root else None
+    data = coverage_emit(args.project or (root.name if root is not None else ""))
     out_path = args.out
     if not out_path and args.format == "text":
-        out_path = DEFAULT_COVERAGE_PATH
+        out_path = str(root / DEFAULT_COVERAGE_PATH) if root is not None else DEFAULT_COVERAGE_PATH
     if out_path:
         safe_write_text(Path(out_path), json.dumps(data, indent=2, allow_nan=False) + "\n")
     if args.format == "json":
@@ -111,14 +112,28 @@ def command_challenge(args: argparse.Namespace) -> int:
         output_dir = Path(args.output_dir)
         if not output_dir.is_absolute():
             output_dir = root / output_dir
-    result = challenge_from_root(root, args.surface, output_dir)
+    written: List[Path] = []
+    result = challenge_from_root(root, args.surface, output_dir, write=not args.no_write, written_paths=written)
     if args.out:
         out = Path(args.out)
         if not out.is_absolute():
             out = Path.cwd() / out
         safe_write_text(out, json.dumps(result, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        written.append(out)
+
+    def shown(path: Path) -> str:
+        try:
+            return path.relative_to(root).as_posix()
+        except ValueError:
+            return str(path)
+
+    # Every path written is printed, never silent (GH #77): on stdout in text mode, on stderr
+    # in JSON mode so stdout stays parseable.
+    written_lines = [f"Wrote: {shown(path)}" for path in written]
     if args.format == "json":
         write_json(result)
+        for line in written_lines:
+            print(line, file=sys.stderr)
     else:
         print("Challenges passed" if result["complete"] else "Challenges incomplete")
         for item in result["surfaces"]:
@@ -126,6 +141,10 @@ def command_challenge(args: argparse.Namespace) -> int:
             for reason in item.get("reasons") or []:
                 print(f"  {reason}")
         print(f"Receipts: {len(result['receipts'])}")
+        if args.no_write:
+            print("Wrote nothing inside the project (--no-write).")
+        for line in written_lines:
+            print(line)
     return 0 if result["complete"] else 1
 
 
@@ -173,6 +192,7 @@ def command_score(args: argparse.Namespace) -> int:
         result = score_from_inputs(findings_data, claim=args.claim)
     history_path = resolve_history_path(args.findings, args.history)
     append_score_history(history_path, result, args.note)
+    write_out_file(args, result)
     if args.format == "json":
         write_json(result)
     else:
@@ -185,6 +205,7 @@ def command_score(args: argparse.Namespace) -> int:
 def command_backlog(args: argparse.Namespace) -> int:
     data = load_json_arg(args.findings)
     result = backlog_from_findings(data)
+    write_out_file(args, result)
     if args.format == "json":
         write_json(result)
     else:
@@ -195,11 +216,24 @@ def command_backlog(args: argparse.Namespace) -> int:
 def command_next(args: argparse.Namespace) -> int:
     data = load_json_arg(args.findings)
     result = next_from_findings(data)
+    write_out_file(args, result)
     if args.format == "json":
         write_json(result)
     else:
         write_text_result(result)
     return 0
+
+
+def write_out_file(args: argparse.Namespace, result: dict) -> None:
+    """Write the JSON result to --out when asked; the console keeps following --format (GH #78)."""
+    if not getattr(args, "out", None):
+        return
+    out = Path(args.out)
+    if not out.is_absolute():
+        out = Path.cwd() / out
+    safe_write_text(out, json.dumps(result, indent=2, allow_nan=False) + "\n")
+    if args.format != "json":
+        print(f"Wrote result:   {out}")
 
 
 def command_diff(args: argparse.Namespace) -> int:
@@ -282,6 +316,7 @@ class CheckYourselfParser(argparse.ArgumentParser):
 
 def add_scan_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("project", nargs="?", default=".", help="Project root to scan (default: .)")
+    parser.add_argument("--root", help="Alias for the project root; useful when composing commands.")
     parser.add_argument("--out", help="Write Markdown context to this path (scans are stdout-only by default)")
     parser.add_argument(
         "--json",
@@ -344,6 +379,10 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--emit", action="store_true", help="Emit the coverage skeleton (default).")
     group.add_argument("--check", help="Validate a filled coverage JSON file.")
     p.add_argument("--project", default="", help="Optional project label for emitted coverage.")
+    p.add_argument(
+        "--root",
+        help="Project root: the emitted coverage label defaults to its name and the skeleton is written inside it.",
+    )
     p.add_argument("--out", help="Write emitted coverage JSON to this path.")
     p.add_argument("--format", choices=("text", "json"), default="text")
     p.set_defaults(func=command_coverage)
@@ -357,6 +396,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run one canonical surface instead of all configured surfaces.",
     )
     p.add_argument("--output-dir", help="Directory under the project root for captured output and receipts.")
+    p.add_argument(
+        "--no-write",
+        action="store_true",
+        help="Execute configured challenges and print statuses, but write nothing inside the project: "
+        "no binding key, no captures, no receipts (an external --out is still written).",
+    )
     p.add_argument("--out", help="Write the challenge result JSON to this path.")
     p.add_argument("--format", choices=("text", "json"), default="text")
     p.set_defaults(func=command_challenge)
@@ -402,11 +447,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional accepted completion claim to record; evidence remains unbound unless coverage marks it explicitl"
         "y.",
     )
+    p.add_argument("--out", help="Write the score result JSON to this path.")
     p.add_argument("--format", choices=("text", "json"), default="text")
     p.set_defaults(func=command_score)
 
     p = sub.add_parser("backlog", help="Rank the complete remediation backlog.")
     p.add_argument("--findings", required=True, help="JSON file containing findings, scan output, or report.")
+    p.add_argument("--out", help="Write the backlog result JSON to this path.")
     p.add_argument("--format", choices=("text", "json"), default="text")
     p.set_defaults(func=command_backlog)
 
@@ -414,6 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
         "next", help="Return the next highest-severity unresolved approval batch; safety analysis is not performed."
     )
     p.add_argument("--findings", required=True, help="JSON file containing findings, scan output, or report.")
+    p.add_argument("--out", help="Write the next-batch result JSON to this path.")
     p.add_argument("--format", choices=("text", "json"), default="text")
     p.set_defaults(func=command_next)
 

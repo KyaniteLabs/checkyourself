@@ -36,6 +36,12 @@ def render_markdown(root: Path, data: dict) -> str:
         )
     if limits.get("symlinks_skipped"):
         add(f"- Note: {limits['symlinks_skipped']} symlinked path(s) were skipped and not scanned.")
+    if limits.get("symlinks_internal_skipped"):
+        count = limits["symlinks_internal_skipped"]
+        add(f"- Note: {count} in-repo symlink(s) were skipped; their targets are scanned on their own paths.")
+    if limits.get("files_oversized_nontext"):
+        count = limits["files_oversized_nontext"]
+        add(f"- Note: {count} oversized binary or data file(s) were not read; their type is never content-scanned.")
     if limits.get("files_unreadable"):
         add(f"- Note: {limits['files_unreadable']} file(s) could not be read and were not scanned.")
     add("")

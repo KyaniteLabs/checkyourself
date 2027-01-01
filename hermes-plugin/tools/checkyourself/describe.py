@@ -33,19 +33,19 @@ def describe_capabilities() -> dict:
         (
             "scan",
             "Detect stack signals and deterministic local findings.",
-            {"project": "path", "deep": "optional boolean"},
+            {"project": "path", "root": "optional path, alias of project", "deep": "optional boolean"},
             SCAN_SCHEMA_ID,
         ),
         (
             "diagnostic",
             "Alias for scan; use it when docs or agents ask to run a diagnostic.",
-            {"project": "path", "deep": "optional boolean"},
+            {"project": "path", "root": "optional path, alias of project", "deep": "optional boolean"},
             SCAN_SCHEMA_ID,
         ),
         (
             "coverage --emit",
             "Write the 20-surface coverage skeleton by default, or print JSON with --format json.",
-            {"project": "optional string"},
+            {"project": "optional string", "root": "optional path", "out": "optional path"},
             COVERAGE_SCHEMA_ID,
         ),
         (
@@ -57,7 +57,12 @@ def describe_capabilities() -> dict:
         (
             "challenge",
             "Execute committed per-surface commands and mint executed receipts from verifier-captured output.",
-            {"project": "optional path", "surface": "optional canonical surface ID"},
+            {
+                "project": "optional path",
+                "surface": "optional canonical surface ID",
+                "no_write": "optional boolean; write nothing inside the project",
+                "out": "optional json path",
+            },
             CHALLENGE_RESULT_SCHEMA_ID,
         ),
         (
@@ -84,19 +89,20 @@ def describe_capabilities() -> dict:
                 "coverage": "optional json path",
                 "claim": "optional accepted completion claim",
                 "history": "optional path",
+                "out": "optional json path",
             },
             SCORE_SCHEMA_ID,
         ),
         (
             "backlog",
             "Rank remediation backlog and return a highest-severity batch; safety analysis is not performed.",
-            {"findings": "json path"},
+            {"findings": "json path", "out": "optional json path"},
             "checkyourself-backlog/1",
         ),
         (
             "next",
             "Return the next highest-severity unresolved approval batch; safety analysis is not performed.",
-            {"findings": "json path"},
+            {"findings": "json path", "out": "optional json path"},
             "checkyourself-next-batch/1",
         ),
         (
